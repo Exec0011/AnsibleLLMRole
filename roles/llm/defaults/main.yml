@@ -1,5 +1,19 @@
 ---
 llm_dir: /opt/llm
-llm_ollama_image: "ollama/ollama:0.40.9"
+llm_llamacpp_build: "b13537"
+llm_backend_image: >-
+  ghcr.io/ggml-org/llama.cpp:{{ 'server-cuda13' if gpu_enabled | bool else 'server' }}-{{ llm_llamacpp_build }}
 llm_nginx_image: "nginx:1.30.6-alpine"
 llm_api_port: 443
+
+# Через сколько секунд простоя выгрузить модель из памяти. Следующий запрос
+# загрузит её снова. -1 — держать в памяти всегда
+llm_idle_unload_seconds: 600
+# Размер контекста в токенах: больше контекст — меньше места под саму модель
+llm_context_size: 32768
+# Сколько запросов обрабатывать одновременно (контекст делится между ними)
+llm_parallel: 1
+# Дополнительные флаги llama-server, например ["--moe-cache-fit"]
+llm_extra_args: []
+# Сколько ждать первого запуска: в это время качается модель
+llm_start_timeout: 21600

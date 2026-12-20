@@ -2,7 +2,7 @@
 
 Playbook делает из чистого сервера с Ubuntu и видеокартой NVIDIA LLM-сервис
 с API, совместимым с OpenAI. Он ставит драйвер, Docker и NVIDIA Container
-Toolkit, запускает модель через Ollama (можно заменить на vLLM) и закрывает
+Toolkit, запускает модель через llama.cpp и закрывает
 её nginx'ом с HTTPS и токеном. В конце playbook сам задаёт модели вопрос
 и проверяет, что она ответила.
 
@@ -19,7 +19,8 @@ Toolkit, запускает модель через Ollama (можно заме�
 - видеокарта NVIDIA (без неё всё тоже работает, но модель крутится на процессоре).
   Подходит и WSL2 на Windows с видеокартой: тогда драйвер даёт Windows
 - доступ по SSH и sudo
-- место на диске: образ Ollama около 8 ГБ плюс сама модель
+- место на диске: около 31 ГБ под модель плюс образ llama.cpp
+- для Qwen 4 — видеокарта от 16 ГБ и от 16 ГБ оперативной памяти
 
 ## Запуск
 
@@ -41,14 +42,25 @@ Playbook можно запускать сколько угодно раз: ес�
 
 ```bash
 ansible-playbook site.yml --tags gpu --ask-vault-pass      # только драйвер и toolkit
-ansible-playbook site.yml --tags llm --ask-vault-pass      # только стек: Ollama + nginx
+ansible-playbook site.yml --tags llm --ask-vault-pass      # только стек: llama.cpp + nginx
 ansible-playbook site.yml --tags smoke --ask-vault-pass    # только проверка API
 ```
 
-Модель меняется в `group_vars/all/main.yml` (переменная `llm_model`). Сейчас
-там `qwen2.5:0.5b`: маленькая, около 400 МБ, чтобы быстро проверить всё на
-обычной машине. На сервере с GPU стоит поставить что-то побольше, например
-`qwen2.5:7b-instruct`.
+Модель меняется в `group_vars/all/main.yml`: `llm_model_repo` — репозиторий
+GGUF на Hugging Face и квант, `llm_model` — имя модели в API. Сейчас там
+Qwen4-35B-A3B в кванте `UD-Q3_K_XL`, рассчитанном на видеокарту с 16 ГБ.
+Часть модели, которая не поместилась в видеопамять, работает на процессоре.
+
+При первом запуске качается около 31 ГБ. Ход скачивания видно так:
+
+```bash
+docker logs -f llm-backend
+```
+
+После 10 минут без запросов модель выгружается из памяти, а следующий запрос
+загружает её снова, поэтому первый ответ приходит с задержкой. Время задаёт
+`llm_idle_unload_seconds` (`-1` — не выгружать). Остальные настройки лежат в
+`roles/llm/defaults/main.yml`.
 
 ## Что делает каждая роль
 
@@ -59,10 +71,10 @@ ansible-playbook site.yml --tags smoke --ask-vault-pass    # только про
 | `nvidia_driver` | Ставит серверный драйвер через `ubuntu-drivers`, перезагружает сервер, проверяет `nvidia-smi`. Запрещает ночным автообновлениям трогать драйвер. Только если есть GPU и это не WSL |
 | `nvidia_container_toolkit` | Ставит toolkit, через который контейнеры получают доступ к GPU. Только если есть GPU |
 | `docker` | Ставит Docker из официального репозитория. Настраивает зеркало для образов, ротацию логов и `live-restore`, а при GPU ещё runtime nvidia |
-| `llm` | Поднимает в Docker Compose два контейнера: Ollama с моделью и nginx перед ней. Ждёт, пока Ollama ответит, и скачивает модель, если её ещё нет |
+| `llm` | Поднимает в Docker Compose два контейнера: llama.cpp с моделью и nginx перед ним. Ждёт, пока модель скачается и загрузится |
 | `smoke_test` | Проверяет API как клиент: без токена должно быть 401, с токеном модель должна ответить |
 
-Наружу открыт только nginx на 443. Ollama слушает `127.0.0.1:11434`, к ней
+Наружу открыт только nginx на 443. llama.cpp слушает `127.0.0.1:8080`, к нему
 нельзя попасть в обход токена.
 
 ## Пример запроса к API
@@ -73,14 +85,14 @@ API такой же, как у OpenAI, поэтому подходит любо�
 curl -sk https://АДРЕС_СЕРВЕРА/v1/chat/completions \
   -H "Authorization: Bearer ТОКЕН_ИЗ_VAULT" \
   -H "Content-Type: application/json" \
-  -d '{"model": "qwen2.5:0.5b", "messages": [{"role": "user", "content": "Что такое Docker? Ответь одним предложением."}]}'
+  -d '{"model": "qwen4", "messages": [{"role": "user", "content": "Что такое Docker? Ответь одним предложением."}]}'
 ```
 
 Ответ (сокращённо):
 
 ```json
 {
-  "model": "qwen2.5:0.5b",
+  "model": "qwen4",
   "choices": [
     {
       "message": { "role": "assistant", "content": "Docker - это ..." },
@@ -90,6 +102,9 @@ curl -sk https://АДРЕС_СЕРВЕРА/v1/chat/completions \
   "usage": { "prompt_tokens": 42, "completion_tokens": 30, "total_tokens": 72 }
 }
 ```
+
+Qwen 4 сначала размышляет, а потом отвечает. Чтобы получить ответ сразу, добавь в
+запрос `"chat_template_kwargs": {"enable_thinking": false}`.
 
 Текст ответа лежит в `choices[0].message.content`. Чтобы получить только его:
 
@@ -117,7 +132,7 @@ nginx с токеном и печатает ответ. Если playbook зак
 ```bash
 docker ps                      # llm-backend (healthy) и llm-gateway
 docker logs llm-gateway        # access-лог nginx, токенов там нет
-docker logs llm-backend        # логи Ollama
+docker logs llm-backend        # логи llama.cpp
 ```
 
 Проверка защиты:
@@ -129,8 +144,8 @@ curl -sk -o /dev/null -w "%{http_code}\n" https://АДРЕС_СЕРВЕРА/v1/m
 # с неправильным токеном — 401
 curl -sk -o /dev/null -w "%{http_code}\n" https://АДРЕС_СЕРВЕРА/v1/models -H "Authorization: Bearer неправильный"
 
-# служебный API Ollama снаружи закрыт — 404
-curl -sk -o /dev/null -w "%{http_code}\n" https://АДРЕС_СЕРВЕРА/api/tags -H "Authorization: Bearer ТОКЕН_ИЗ_VAULT"
+# служебный API llama.cpp снаружи закрыт — 404
+curl -sk -o /dev/null -w "%{http_code}\n" https://АДРЕС_СЕРВЕРА/props -H "Authorization: Bearer ТОКЕН_ИЗ_VAULT"
 ```
 
 Лимит запросов: 10 в секунду на токен плюс запас 20. Если отправить
@@ -152,9 +167,12 @@ for i in $(seq 40); do curl -sk -o /dev/null -w "%{http_code}\n" https://АДР�
   отдельно проверяется, есть ли `/usr/lib/wsl/lib/nvidia-smi`.
 
 Если видеокарты нет, роли `nvidia_driver` и `nvidia_container_toolkit`
-пропускаются, а Ollama работает на процессоре. Остальное (Docker, nginx,
+пропускаются, а llama.cpp работает на процессоре. Остальное (Docker, nginx,
 токен, проверки) работает так же. Если это WSL, пропускается только роль
 драйвера: ставить Linux-драйвер в WSL нельзя, это ломает доступ к GPU.
+
+Проверки ниже сделаны на прежней версии роли, с Ollama. Вариант с llama.cpp
+и Qwen 4 на живом сервере ещё не прогонялся.
 
 Проверял на своём компьютере: Ubuntu 24.04 в WSL2, видеокарта RTX 5080
 (16 ГБ), модель `qwen2.5:0.5b`. Что работает:
@@ -184,8 +202,8 @@ for i in $(seq 40); do curl -sk -o /dev/null -w "%{http_code}\n" https://АДР�
 
 Что не проверено: установка Linux-драйвера (роль `nvidia_driver`). В WSL
 она по правилам пропускается, а отдельного сервера с GPU у меня нет. На
-целевом сервере после первого прогона стоит посмотреть `nvidia-smi` и
-`docker exec llm-backend ollama ps`.
+целевом сервере после первого прогона стоит посмотреть `nvidia-smi`:
+при запросе к модели видеопамять должна быть занята.
 
 ## Что можно улучшить
 
@@ -206,7 +224,8 @@ for i in $(seq 40); do curl -sk -o /dev/null -w "%{http_code}\n" https://АДР�
 - Если клиентов станет много, вместо списка токенов в nginx поставить
   LiteLLM Proxy: у каждого клиента свой ключ, лимиты и учёт токенов.
 - Секреты из Infisical вместо ansible-vault, раз он уже есть в стеке.
-- Под нагрузкой заменить Ollama на vLLM: он лучше держит много запросов
+- Под нагрузкой заменить llama.cpp на vLLM: он лучше держит много запросов
   одновременно. API у него тот же, клиентам ничего менять не придётся.
+  Но Qwen4-35B-A3B в vLLM требует около 40 ГБ видеопамяти.
 - Несколько GPU-серверов: тот же playbook на группу хостов и балансировщик
   перед ними.

@@ -1,3 +1,7 @@
 ---
-llm_model: "qwen2.5:0.5b"
+# Репозиторий GGUF на Hugging Face и квант через двоеточие.
+# UD-Q3_K_XL (около 31 ГБ на диске) рассчитан на видеокарту с 16 ГБ
+llm_model_repo: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL"
+# Имя, по которому модель видна в API
+llm_model: "qwen4"
 api_tokens: "{{ vault_api_tokens }}"

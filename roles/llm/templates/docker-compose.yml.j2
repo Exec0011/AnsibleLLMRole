@@ -1,15 +1,30 @@
 name: llm
 
 services:
-  ollama:
-    image: {{ llm_ollama_image }}
+  backend:
+    image: {{ llm_backend_image }}
     container_name: llm-backend
-    ports:
-      - "127.0.0.1:11434:11434"
+    command:
+      - "--hf-repo"
+      - "{{ llm_model_repo }}"
+      - "--alias"
+      - "{{ llm_model }}"
+      - "--ctx-size"
+      - "{{ llm_context_size }}"
+      - "--parallel"
+      - "{{ llm_parallel }}"
+      - "--sleep-idle-seconds"
+      - "{{ llm_idle_unload_seconds }}"
+      - "--no-mmproj"
+{% for arg in llm_extra_args %}
+      - "{{ arg }}"
+{% endfor %}
     environment:
-      OLLAMA_KEEP_ALIVE: "-1"
+      LLAMA_CACHE: /models
+    ports:
+      - "127.0.0.1:8080:8080"
     volumes:
-      - ollama-models:/root/.ollama
+      - llm-models:/models
     restart: unless-stopped
 {% if gpu_enabled | bool %}
     deploy:
@@ -21,10 +36,11 @@ services:
               capabilities: [gpu]
 {% endif %}
     healthcheck:
-      test: ["CMD", "ollama", "list"]
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: {{ llm_start_timeout }}s
 
   gateway:
     image: {{ llm_nginx_image }}
@@ -36,8 +52,8 @@ services:
       - ./nginx:/etc/nginx/custom:ro
       - ./certs:/etc/nginx/certs:ro
     depends_on:
-      - ollama
+      - backend
     restart: unless-stopped
 
 volumes:
-  ollama-models:
+  llm-models:

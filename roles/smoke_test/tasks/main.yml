@@ -18,6 +18,9 @@
       messages:
         - role: user
           content: "Ответь одним словом: ты работаешь?"
+      # Без размышлений: иначе 20 токенов уйдут на них и ответ будет пустым
+      chat_template_kwargs:
+        enable_thinking: false
       max_tokens: 20
       temperature: 0
     timeout: 300

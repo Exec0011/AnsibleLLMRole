@@ -10,7 +10,7 @@ http {
     access_log /dev/stdout;
     error_log /dev/stderr warn;
 
-    # DNS Docker: по имени сервиса "ollama" находит IP контейнера
+    # DNS Docker: по имени сервиса "backend" находит IP контейнера
     resolver 127.0.0.11 valid=10s ipv6=off;
 
     # Список разрешённых токенов
@@ -39,7 +39,7 @@ http {
 
             limit_req zone=api_per_token burst=20 nodelay;
 
-            set $backend http://ollama:11434;
+            set $backend http://backend:8080;
             proxy_pass $backend;
             proxy_set_header Authorization "";
             proxy_buffering off;

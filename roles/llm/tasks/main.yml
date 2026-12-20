@@ -45,32 +45,19 @@
   community.docker.docker_compose_v2:
     project_src: "{{ llm_dir }}"
     state: present
+    # Убирает контейнер прежнего сервиса ollama, если стек уже стоял
+    remove_orphans: true
 
 - name: Применить новый конфиг nginx
   ansible.builtin.meta: flush_handlers
 
-- name: Дождаться, пока Ollama начнёт отвечать
+# При первом запуске llama-server сам скачивает модель и отвечает 200 только
+# после загрузки её в память. Ход скачивания: docker logs -f llm-backend
+- name: Дождаться, пока модель скачается и загрузится
   ansible.builtin.uri:
-    url: http://127.0.0.1:11434/api/version
+    url: http://127.0.0.1:8080/health
   register: llm_health
-  check_mode: false
   until: llm_health.status == 200
-  retries: 30
-  delay: 5
-
-- name: Получить список скачанных моделей
-  ansible.builtin.uri:
-    url: http://127.0.0.1:11434/api/tags
-  register: llm_tags
-  check_mode: false
-- name: Скачать модель {{ llm_model }}
-  ansible.builtin.uri:
-    url: http://127.0.0.1:11434/api/pull
-    method: POST
-    body_format: json
-    body:
-      model: "{{ llm_model }}"
-      stream: false
-    timeout: 1800
-  changed_when: true
-  when: llm_model not in (llm_tags.json.models | map(attribute='name') | list)
+  retries: "{{ (llm_start_timeout | int / 10) | int }}"
+  delay: 10
+  when: not ansible_check_mode
